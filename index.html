@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=overlays-content" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>CineSpotle — Guess the Movie, TV Series &amp; Anime</title>
 
   <!-- Google Fonts: Plus Jakarta Sans, Outfit, Inter, Cormorant Garamond, Playfair Display, Cinzel -->
@@ -11,6 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
     rel="stylesheet"
+    referrerpolicy="no-referrer"
   />
 
   <!-- Tailwind CSS -->
@@ -56,6 +58,31 @@
 
       /* Stable viewport height unit (locked on width-change only to prevent keyboard jump) */
       --stable-vh: 1vh;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    html {
+      scroll-padding-top: 5rem;
+      scroll-padding-bottom: 4rem;
+    }
+
+    :where(a, button, input, select, textarea, [role='button'], [role='option'], [tabindex]):focus-visible {
+      outline: 2px solid var(--accent-hex);
+      outline-offset: 2px;
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 120ms !important;
+      }
+      button:active:not(:disabled) {
+        transform: none !important;
+      }
     }
 
     * {
@@ -1067,9 +1094,11 @@ body {
             <input
               id="tmdb-key-input"
               type="password"
-              value="1114624ba1ff059194414aa9b0dcf9dd"
-              placeholder="TMDB v3 API Key..."
-              class="flex-1 rounded-xl border px-3 py-2 text-xs focus:outline-none"
+              value=""
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Optional: Personal TMDB v3 Key (uses server proxy by default)..."
+              class="flex-1 rounded-xl border px-3 py-2 text-xs"
               style="border-color: var(--border-color); background: var(--bg-input); color: var(--text-primary);"
             />
             <button
@@ -1402,11 +1431,16 @@ body {
       // =========================================================================
       // 1. Configuration, Theme Palettes & Approved 6-Color Accents
       // =========================================================================
-      const DEFAULT_TMDB_API_KEY = '1114624ba1ff059194414aa9b0dcf9dd';
+      const TMDB_PROXY_BASE = '/api/tmdb';
       const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
       const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
       const MAX_GUESSES = 10;
       const HINTS_UNLOCK_AFTER = 5;
+      const prefersReducedMotionQuery = window.matchMedia
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+      let prefersReducedMotion = Boolean(prefersReducedMotionQuery && prefersReducedMotionQuery.matches);
+      let cachedAccentRgb = '245, 158, 11';
 
       const THEMES = [
         {
@@ -1617,7 +1651,7 @@ body {
             spotlight: true,
             cursorAura: true,
             dataSource: 'both',
-            tmdbApiKey: DEFAULT_TMDB_API_KEY
+            tmdbApiKey: ''
           },
           saved.prefs || {}
         ),
@@ -1657,8 +1691,70 @@ body {
       }
 
       function getActiveTmdbKey() {
-        return (state.prefs.tmdbApiKey || DEFAULT_TMDB_API_KEY).trim();
+        const key = String(state.prefs.tmdbApiKey || '').trim();
+        if (/^1114624b/i.test(key) && key.length === 32) {
+          state.prefs.tmdbApiKey = '';
+          persistState();
+          return '';
+        }
+        return key;
       }
+
+      function buildTmdbUrl(endpoint, queryParams = {}) {
+        const cleanEndpoint = String(endpoint || '').replace(/^\/+/, '');
+        const params =
+          queryParams instanceof URLSearchParams
+            ? new URLSearchParams(queryParams.toString())
+            : new URLSearchParams();
+        if (!(queryParams instanceof URLSearchParams)) {
+          Object.entries(queryParams || {}).forEach(([k, v]) => {
+            if (v !== undefined && v !== null && v !== '') {
+              params.set(k, String(v));
+            }
+          });
+        }
+        const customKey = getActiveTmdbKey();
+        if (customKey) {
+          params.set('api_key', customKey);
+          return `${TMDB_BASE_URL}/${cleanEndpoint}?${params.toString()}`;
+        }
+        params.delete('api_key');
+        const qs = params.toString();
+        return qs ? `${TMDB_PROXY_BASE}/${cleanEndpoint}?${qs}` : `${TMDB_PROXY_BASE}/${cleanEndpoint}`;
+      }
+
+      function sanitizeImageUrl(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') return '';
+        try {
+          const parsed = new URL(rawUrl.trim(), window.location.origin);
+          if (parsed.protocol !== 'https:') return '';
+          if (parsed.hostname !== 'image.tmdb.org') return '';
+          if (!parsed.pathname.startsWith('/t/p/')) return '';
+          return parsed.href;
+        } catch (_err) {
+          return '';
+        }
+      }
+
+      // Capture-phase image error fallback handler (no inline event attributes)
+      document.addEventListener(
+        'error',
+        (e) => {
+          const img = e.target;
+          if (!img || img.tagName !== 'IMG') return;
+          const mode = img.getAttribute('data-img-fallback');
+          if (!mode) return;
+          img.style.display = 'none';
+          const next = img.nextElementSibling;
+          if (!next) return;
+          if (mode === 'sibling-inline') {
+            next.style.display = 'inline';
+          } else if (mode === 'sibling-unhide') {
+            next.classList.remove('hidden');
+          }
+        },
+        true
+      );
 
       let toastTimer = null;
       function showToast(msg, duration = 2600) {
@@ -1782,10 +1878,7 @@ body {
         const cacheKey = `${roleType}-${personId}-${excludeTmdbId || ''}`;
         if (personCreditsCache.has(cacheKey)) return personCreditsCache.get(cacheKey);
         try {
-          const apiKey = getActiveTmdbKey();
-          const res = await fetch(
-            `${TMDB_BASE_URL}/person/${personId}/combined_credits?api_key=${encodeURIComponent(apiKey)}`
-          );
+          const res = await fetch(buildTmdbUrl(`person/${encodeURIComponent(personId)}/combined_credits`));
           if (!res.ok) return [];
           const data = await res.json();
           const pool =
@@ -1890,6 +1983,7 @@ body {
 
       async function callGeminiGroundedWithTimeout(prompt, timeoutMs = 4500) {
         const apiKey = '';
+        if (!apiKey) return null;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -1999,10 +2093,9 @@ Return ONLY valid JSON:
           return tmdbRawDetailCache.get(rawKey);
         }
 
-        const apiKey = getActiveTmdbKey();
-        const url = `${TMDB_BASE_URL}/${endpoint}/${tmdbId}?api_key=${encodeURIComponent(
-          apiKey
-        )}&append_to_response=credits,release_dates,content_ratings,keywords`;
+        const url = buildTmdbUrl(`${endpoint}/${encodeURIComponent(tmdbId)}`, {
+          append_to_response: 'credits,release_dates,content_ratings,keywords'
+        });
 
         const res = await fetch(url, { signal });
         if (!res.ok) throw new Error(`TMDB detail error ${res.status}`);
@@ -2176,9 +2269,8 @@ Return ONLY valid JSON:
         let posterUrl = candidate.posterUrl ? candidate.posterUrl.replace('/w92', '/w500') : '';
         if (!posterUrl) {
           try {
-            const apiKey = getActiveTmdbKey();
             const qRes = await fetch(
-              `${TMDB_BASE_URL}/search/multi?api_key=${encodeURIComponent(apiKey)}&query=${encodeURIComponent(ai.title)}&include_adult=false`
+              buildTmdbUrl('search/multi', { query: ai.title, include_adult: 'false' })
             );
             if (qRes.ok) {
               const qData = await qRes.json();
@@ -2263,10 +2355,10 @@ Return ONLY valid JSON:
           (candidate.mediaType === 'TV Series' || candidate.mediaType === 'Anime' ? 'tv' : 'movie');
 
         if (!tmdbId) {
-          const apiKey = getActiveTmdbKey();
-          const searchUrl = `${TMDB_BASE_URL}/search/multi?api_key=${encodeURIComponent(
-            apiKey
-          )}&query=${encodeURIComponent(candidate.title)}&include_adult=false`;
+          const searchUrl = buildTmdbUrl('search/multi', {
+            query: candidate.title,
+            include_adult: 'false'
+          });
           const sRes = await fetch(searchUrl);
           if (sRes.ok) {
             const sData = await sRes.json();
@@ -2357,7 +2449,6 @@ Return ONLY valid JSON:
         }
 
         // TMDB Search ('tmdb' or 'both')
-        const apiKey = getActiveTmdbKey();
         const endpoint =
           formatFilter === 'Movie'
             ? 'search/movie'
@@ -2366,9 +2457,7 @@ Return ONLY valid JSON:
             : 'search/multi';
 
         try {
-          const url = `${TMDB_BASE_URL}/${endpoint}?api_key=${encodeURIComponent(
-            apiKey
-          )}&query=${encodeURIComponent(q)}&include_adult=false`;
+          const url = buildTmdbUrl(endpoint, { query: q, include_adult: 'false' });
           const res = await fetch(url, { signal: controller.signal });
           if (res.ok) {
             const data = await res.json();
@@ -2455,7 +2544,6 @@ Return ONLY valid JSON:
 
       // Build TMDB Discover Query for Mystery Target (Always uses valid single ISO codes)
       function buildDiscoverParams(formatFilter, industryFilter, pageNum, seedNumber = 142, isRandom = false) {
-        const apiKey = getActiveTmdbKey();
         let effectiveFormat = formatFilter;
         if (formatFilter === 'All') {
           const roll = isRandom ? Math.random() : (seedNumber % 10) / 10;
@@ -2465,7 +2553,6 @@ Return ONLY valid JSON:
         const isTv = effectiveFormat === 'TV Series' || effectiveFormat === 'Anime';
         const endpoint = isTv ? 'discover/tv' : 'discover/movie';
         const params = new URLSearchParams({
-          api_key: apiKey,
           sort_by: 'popularity.desc',
           include_adult: 'false',
           page: String(pageNum)
@@ -2557,7 +2644,7 @@ Return ONLY valid JSON:
         const pageNum = isRandom ? Math.floor(Math.random() * 4) + 1 : ((seedNumber % 4) + 1);
         const { endpoint, params } = buildDiscoverParams(formatFilter, industryFilter, pageNum, seedNumber, isRandom);
 
-        const res = await fetch(`${TMDB_BASE_URL}/${endpoint}?${params.toString()}`);
+        const res = await fetch(buildTmdbUrl(endpoint, params));
         if (!res.ok) throw new Error(`TMDB discover error ${res.status}`);
         const data = await res.json();
         let pool = (data.results || []).filter((item) => item && item.id && item.poster_path);
@@ -2565,7 +2652,7 @@ Return ONLY valid JSON:
         if (!pool.length) {
           params.set('page', '1');
           params.delete('vote_count.gte');
-          const fallbackRes = await fetch(`${TMDB_BASE_URL}/${endpoint}?${params.toString()}`);
+          const fallbackRes = await fetch(buildTmdbUrl(endpoint, params));
           const fallbackData = await fallbackRes.json();
           pool = (fallbackData.results || []).filter((item) => item && item.id);
         }
@@ -2711,6 +2798,7 @@ Return ONLY valid JSON:
         Object.entries(theme.vars).forEach(([k, v]) => root.style.setProperty(k, v));
         root.style.setProperty('--accent-hex', accent.hex);
         root.style.setProperty('--accent-rgb', accent.rgb);
+        cachedAccentRgb = accent.rgb;
         root.style.setProperty('--accent-contrast', accent.contrast);
         root.style.setProperty('--font-display', font.display);
         root.style.setProperty('--font-sans', font.sans);
@@ -2738,7 +2826,7 @@ Return ONLY valid JSON:
         if (neonCheckbox) neonCheckbox.checked = isNeonHigh;
         if (spotCheckbox) spotCheckbox.checked = Boolean(state.prefs.spotlight);
         if (auraCheckbox) auraCheckbox.checked = Boolean(state.prefs.cursorAura);
-        if (keyInput && state.prefs.tmdbApiKey) keyInput.value = state.prefs.tmdbApiKey;
+        if (keyInput) keyInput.value = getActiveTmdbKey();
 
         updateDataSourceUI();
         renderSettingsControls();
@@ -2963,8 +3051,9 @@ Return ONLY valid JSON:
           })
           .join('');
 
-        const studioVisual = item.studioLogoUrl
-          ? `<img src="${escapeHtml(item.studioLogoUrl)}" alt="${safeStudio}" class="w-6 h-6 object-contain" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline';" /><span style="display:none;" class="font-display text-xs font-extrabold">${escapeHtml(getInitials(item.studio))}</span>`
+        const safeStudioLogoUrl = sanitizeImageUrl(item.studioLogoUrl);
+        const studioVisual = safeStudioLogoUrl
+          ? `<img src="${escapeHtml(safeStudioLogoUrl)}" alt="${safeStudio}" class="w-6 h-6 object-contain" data-img-fallback="sibling-inline" /><span style="display:none;" class="font-display text-xs font-extrabold">${escapeHtml(getInitials(item.studio))}</span>`
           : `<span class="font-display text-xs font-extrabold">${escapeHtml(getInitials(item.studio))}</span>`;
 
         const isStudioVerifying = state.prefs.dataSource === 'both' && !item.aiVerified;
@@ -2999,8 +3088,8 @@ Return ONLY valid JSON:
                 style="${getPersonRingStyle(personState)} background: var(--bg-tile);"
               >
                 ${
-                  safePerson.photoUrl
-                    ? `<img src="${escapeHtml(safePerson.photoUrl)}" alt="${safeName}" class="w-full h-full object-cover" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline';" /><span style="display:none;">${initials}</span>`
+                  sanitizeImageUrl(safePerson.photoUrl)
+                    ? `<img src="${escapeHtml(sanitizeImageUrl(safePerson.photoUrl))}" alt="${safeName}" class="w-full h-full object-cover" data-img-fallback="sibling-inline" /><span style="display:none;">${initials}</span>`
                     : `<span>${initials}</span>`
                 }
               </div>
@@ -3035,8 +3124,8 @@ Return ONLY valid JSON:
                       style="${getPersonRingStyle(memberState)} background: var(--bg-tile);"
                     >
                       ${
-                        person.photoUrl
-                          ? `<img src="${escapeHtml(person.photoUrl)}" alt="${safeName}" class="w-full h-full object-cover" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline';" /><span style="display:none;">${initials}</span>`
+                        sanitizeImageUrl(person.photoUrl)
+                          ? `<img src="${escapeHtml(sanitizeImageUrl(person.photoUrl))}" alt="${safeName}" class="w-full h-full object-cover" data-img-fallback="sibling-inline" /><span style="display:none;">${initials}</span>`
                           : `<span>${initials}</span>`
                       }
                     </div>
@@ -3048,8 +3137,9 @@ Return ONLY valid JSON:
               .join('')
           : `<span class="text-xs opacity-50 py-3">N/A</span>`;
 
-        const posterHtml = item.posterUrl
-          ? `<img src="${escapeHtml(item.posterUrl)}" alt="${safeTitle}" class="w-full h-full object-cover" onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');" />
+        const safePosterUrl = sanitizeImageUrl(item.posterUrl);
+        const posterHtml = safePosterUrl
+          ? `<img src="${escapeHtml(safePosterUrl)}" alt="${safeTitle}" class="w-full h-full object-cover" data-img-fallback="sibling-unhide" />
              <canvas data-fallback-poster="1" data-title="${safeTitle}" data-year="${escapeHtml(item.year)}" data-studio="${safeStudio}" width="240" height="360" class="hidden w-full h-full object-cover"></canvas>`
           : `<canvas data-fallback-poster="1" data-title="${safeTitle}" data-year="${escapeHtml(item.year)}" data-studio="${safeStudio}" width="240" height="360" class="w-full h-full object-cover"></canvas>`;
 
@@ -3351,11 +3441,22 @@ Return ONLY valid JSON:
             t.taglineQuote || `Directed by ${t.director.name}, starring ${t.leadActor.name}.`;
 
           const posterSlot = document.getElementById('summary-poster-slot');
-          if (t.posterUrl) {
-            posterSlot.innerHTML = `<img src="${t.posterUrl}" alt="${t.title}" class="w-full h-full object-cover" />`;
+          posterSlot.textContent = '';
+          const safeSummaryPoster = sanitizeImageUrl(t.posterUrl);
+          if (safeSummaryPoster) {
+            const img = document.createElement('img');
+            img.src = safeSummaryPoster;
+            img.alt = String(t.title || 'Poster');
+            img.className = 'w-full h-full object-cover';
+            posterSlot.appendChild(img);
           } else {
-            posterSlot.innerHTML = `<canvas id="summary-fallback-canvas" width="220" height="330" class="w-full h-full object-cover"></canvas>`;
-            drawFallbackPoster(document.getElementById('summary-fallback-canvas'), t.title, t.year, t.studio);
+            const canvas = document.createElement('canvas');
+            canvas.id = 'summary-fallback-canvas';
+            canvas.width = 220;
+            canvas.height = 330;
+            canvas.className = 'w-full h-full object-cover';
+            posterSlot.appendChild(canvas);
+            drawFallbackPoster(canvas, t.title, t.year, t.studio);
           }
           banner.classList.remove('hidden');
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3382,9 +3483,11 @@ Return ONLY valid JSON:
         dropdownEl.innerHTML = items
           .map((item, idx) => {
             const isHighlighted = idx === state.activeAutocompleteIndex;
-            const posterThumb = item.posterUrl
-              ? `<img src="${item.posterUrl}" alt="${item.title}" class="w-9 h-12 rounded-lg object-cover shrink-0" />`
-              : `<div class="w-9 h-12 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0" style="background: var(--bg-tile);">${getInitials(item.title)}</div>`;
+            const safeItemTitle = escapeHtml(item.title);
+            const safeItemPoster = sanitizeImageUrl(item.posterUrl);
+            const posterThumb = safeItemPoster
+              ? `<img src="${escapeHtml(safeItemPoster)}" alt="${safeItemTitle}" class="w-9 h-12 rounded-lg object-cover shrink-0" />`
+              : `<div class="w-9 h-12 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0" style="background: var(--bg-tile);">${escapeHtml(getInitials(item.title))}</div>`;
             return `
               <button
                 type="button"
@@ -3398,9 +3501,9 @@ Return ONLY valid JSON:
                 <div class="flex items-center gap-3 min-w-0">
                   ${posterThumb}
                   <div class="min-w-0">
-                    <div class="text-sm font-bold truncate">${item.title}</div>
+                    <div class="text-sm font-bold truncate">${safeItemTitle}</div>
                     <div class="text-xs truncate" style="color: var(--text-secondary);">
-                      ${item.year || 'N/A'} &bull; ${item.industry} &bull; ${item.mediaType}
+                      ${escapeHtml(item.year || 'N/A')} &bull; ${escapeHtml(item.industry)} &bull; ${escapeHtml(item.mediaType)}
                     </div>
                   </div>
                 </div>
@@ -3567,20 +3670,20 @@ Return ONLY valid JSON:
                 }; background: var(--bg-elevated);">
                   <div class="min-w-0">
                     <div class="flex items-center gap-2">
-                      <span>${h.icon}</span>
-                      <span class="text-xs sm:text-sm font-extrabold">${h.category}</span>
+                      <span>${escapeHtml(h.icon)}</span>
+                      <span class="text-xs sm:text-sm font-extrabold">${escapeHtml(h.category)}</span>
                     </div>
                     <div class="text-xs sm:text-sm mt-1 leading-relaxed" style="color: ${
                       isTaken ? 'var(--text-primary)' : 'var(--text-secondary)'
                     };">
-                      ${isTaken ? h.value : h.preview}
+                      ${escapeHtml(isTaken ? h.value : h.preview)}
                     </div>
                   </div>
                   ${
                     isTaken
                       ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 shrink-0">Taken</span>`
                       : !maxTakesReached
-                      ? `<button type="button" data-take-hint="${h.id}" class="self-start sm:self-center px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer accent-bg">Take Hint</button>`
+                      ? `<button type="button" data-take-hint="${escapeHtml(h.id)}" class="self-start sm:self-center px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer accent-bg">Take Hint</button>`
                       : `<span class="px-2.5 py-1 rounded-full text-[11px] font-semibold opacity-50 shrink-0">Limit 3/3</span>`
                   }
                 </div>
@@ -4014,11 +4117,11 @@ Return ONLY valid JSON:
 
       document.getElementById('save-tmdb-key-btn').addEventListener('click', () => {
         const entered = document.getElementById('tmdb-key-input').value.trim();
-        state.prefs.tmdbApiKey = entered || DEFAULT_TMDB_API_KEY;
+        state.prefs.tmdbApiKey = entered;
         liveSearchCache.clear();
         tmdbRawDetailCache.clear();
         persistState();
-        showToast('TMDB API key saved & active!');
+        showToast(entered ? 'Personal TMDB API key saved!' : 'Cleared personal key — using server proxy.');
       });
 
       // Cool Dropdown Menu Controllers (Format & Industry)
@@ -4219,7 +4322,7 @@ Return ONLY valid JSON:
 
         const isLightTheme = state.prefs.themeId === 'matinee-ivory';
         const isNeonHigh = state.prefs.neonHigh !== false;
-        const rgb = getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() || '245, 158, 11';
+        const rgb = cachedAccentRgb || '245, 158, 11';
 
         if (cosmosCtx) {
           cosmosCtx.clearRect(0, 0, cw, ch);
@@ -4277,7 +4380,24 @@ Return ONLY valid JSON:
           }
         }
 
-        requestAnimationFrame(renderAmbientLoop);
+        if (!document.hidden && !prefersReducedMotion) {
+          requestAnimationFrame(renderAmbientLoop);
+        }
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !prefersReducedMotion) {
+          requestAnimationFrame(renderAmbientLoop);
+        }
+      });
+
+      if (prefersReducedMotionQuery && typeof prefersReducedMotionQuery.addEventListener === 'function') {
+        prefersReducedMotionQuery.addEventListener('change', (e) => {
+          prefersReducedMotion = e.matches;
+          if (!prefersReducedMotion && !document.hidden) {
+            requestAnimationFrame(renderAmbientLoop);
+          }
+        });
       }
 
       window.addEventListener(
@@ -4331,17 +4451,37 @@ Return ONLY valid JSON:
         const hash = window.location.hash || '';
         if (hash.startsWith('#challenge=')) {
           try {
-            const raw = decodeURIComponent(atob(hash.replace('#challenge=', '')));
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.title) {
-              initNewRound({
-                mode: 'challenge',
-                explicitTitle: parsed,
-                note: parsed.note || ''
-              });
-              return;
+            const encoded = hash.slice('#challenge='.length);
+            if (encoded.length <= 4096) {
+              const raw = decodeURIComponent(atob(encoded));
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string' && parsed.title.trim()) {
+                const safeTmdbId = Number.isInteger(Number(parsed.tmdbId)) && Number(parsed.tmdbId) > 0
+                  ? Number(parsed.tmdbId)
+                  : null;
+                const safeEndpoint = parsed.tmdbEndpoint === 'tv' ? 'tv' : 'movie';
+                const safeMediaType = ['Movie', 'TV Series', 'Anime'].includes(parsed.mediaType)
+                  ? parsed.mediaType
+                  : 'Movie';
+                const safeChallengeCandidate = {
+                  tmdbId: safeTmdbId,
+                  tmdbEndpoint: safeEndpoint,
+                  title: String(parsed.title).trim().slice(0, 160),
+                  mediaType: safeMediaType,
+                  year: Number.isFinite(Number(parsed.year)) ? Number(parsed.year) : '',
+                  industry: typeof parsed.industry === 'string' ? parsed.industry.slice(0, 40) : 'Global',
+                  posterUrl: sanitizeImageUrl(parsed.posterUrl)
+                };
+                const safeNote = typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 240) : '';
+                initNewRound({
+                  mode: 'challenge',
+                  explicitTitle: safeChallengeCandidate,
+                  note: safeNote
+                });
+                return;
+              }
             }
-          } catch (e) {}
+          } catch (_err) {}
         }
 
         initNewRound({ mode: 'daily', dayNumber: 142 });
