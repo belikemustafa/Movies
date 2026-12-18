@@ -1640,25 +1640,51 @@ body {
         }
       }
 
+      const DEFAULT_PREFS = {
+        themeId: 'neon-high',
+        accentId: 'royal-gold',
+        fontId: 'modern-portal',
+        neonHigh: true,
+        spotlight: true,
+        cursorAura: true,
+        dataSource: 'both',
+        tmdbApiKey: ''
+      };
+      const PREF_ALLOWLIST = ['themeId', 'accentId', 'fontId', 'neonHigh', 'spotlight', 'cursorAura', 'dataSource', 'tmdbApiKey'];
+
+      function sanitizeNonNegInt(v) {
+        return Math.max(0, Math.floor(Number(v) || 0));
+      }
+
+      function sanitizeSavedPrefs(raw) {
+        const out = { ...DEFAULT_PREFS };
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+        for (const k of PREF_ALLOWLIST) {
+          if (!Object.prototype.hasOwnProperty.call(raw, k)) continue;
+          const v = raw[k];
+          if (typeof DEFAULT_PREFS[k] === 'boolean') {
+            if (typeof v === 'boolean') out[k] = v;
+          } else if (typeof DEFAULT_PREFS[k] === 'string') {
+            if (typeof v === 'string') out[k] = v.slice(0, 128);
+          }
+        }
+        return out;
+      }
+
+      function sanitizeSavedStats(raw) {
+        const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        return {
+          played: sanitizeNonNegInt(Object.prototype.hasOwnProperty.call(src, 'played') ? src.played : 0),
+          won: sanitizeNonNegInt(Object.prototype.hasOwnProperty.call(src, 'won') ? src.won : 0),
+          streak: sanitizeNonNegInt(Object.prototype.hasOwnProperty.call(src, 'streak') ? src.streak : 0),
+          maxStreak: sanitizeNonNegInt(Object.prototype.hasOwnProperty.call(src, 'maxStreak') ? src.maxStreak : 0)
+        };
+      }
+
       const saved = loadSavedState();
       const state = {
-        prefs: Object.assign(
-          {
-            themeId: 'neon-high',
-            accentId: 'royal-gold',
-            fontId: 'modern-portal',
-            neonHigh: true,
-            spotlight: true,
-            cursorAura: true,
-            dataSource: 'both',
-            tmdbApiKey: ''
-          },
-          saved.prefs || {}
-        ),
-        stats: Object.assign(
-          { played: 0, won: 0, streak: 0, maxStreak: 0 },
-          saved.stats || {}
-        ),
+        prefs: sanitizeSavedPrefs(saved.prefs),
+        stats: sanitizeSavedStats(saved.stats),
         roundToken: 0,
         mode: 'daily',
         dayNumber: 142,
@@ -1721,6 +1747,17 @@ body {
         params.delete('api_key');
         const qs = params.toString();
         return qs ? `${TMDB_PROXY_BASE}/${cleanEndpoint}?${qs}` : `${TMDB_PROXY_BASE}/${cleanEndpoint}`;
+      }
+
+      function sanitizeDisplayText(s, maxLen = 160) {
+        return String(s || '')
+          .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C]/g, '')
+          .trim()
+          .slice(0, maxLen);
+      }
+
+      function normalizeTitleKey(s) {
+        return String(s || '').normalize('NFKC').toLowerCase().trim();
       }
 
       function sanitizeImageUrl(rawUrl) {
@@ -1965,16 +2002,18 @@ body {
         try {
           return JSON.parse(cleaned);
         } catch (e) {
-          const objMatch = cleaned.match(/\{[\s\S]*\}/);
-          if (objMatch) {
+          const objStart = cleaned.indexOf('{');
+          const objEnd = cleaned.lastIndexOf('}');
+          if (objStart !== -1 && objEnd > objStart) {
             try {
-              return JSON.parse(objMatch[0]);
+              return JSON.parse(cleaned.slice(objStart, objEnd + 1));
             } catch (e2) {}
           }
-          const arrMatch = cleaned.match(/\[[\s\S]*\]/);
-          if (arrMatch) {
+          const arrStart = cleaned.indexOf('[');
+          const arrEnd = cleaned.lastIndexOf(']');
+          if (arrStart !== -1 && arrEnd > arrStart) {
             try {
-              return JSON.parse(arrMatch[0]);
+              return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
             } catch (e3) {}
           }
           return null;
@@ -3261,9 +3300,10 @@ Return ONLY valid JSON:
       // =========================================================================
       async function initNewRound({ mode = 'daily', dayNumber = 142, explicitTitle = null, note = '' } = {}) {
         const myRoundToken = ++state.roundToken;
+        const cleanNote = sanitizeDisplayText(note, 90);
         state.mode = mode;
         state.dayNumber = dayNumber;
-        state.challengeNote = note;
+        state.challengeNote = cleanNote;
         state.guesses = [];
         state.takenHintIds = [];
         state.hintsRevealed = 0;
@@ -3279,8 +3319,8 @@ Return ONLY valid JSON:
         document.getElementById('guess-search-input').value = '';
 
         const noteBanner = document.getElementById('challenge-note-banner');
-        if (note) {
-          document.getElementById('challenge-note-text').textContent = `"${note}"`;
+        if (cleanNote) {
+          document.getElementById('challenge-note-text').textContent = `"${cleanNote}"`;
           noteBanner.classList.remove('hidden');
         } else {
           noteBanner.classList.add('hidden');
@@ -3358,7 +3398,7 @@ Return ONLY valid JSON:
               candidate.tmdbId &&
               g.item.tmdbId === candidate.tmdbId &&
               g.item.tmdbEndpoint === candidate.tmdbEndpoint) ||
-            (g.item.title.toLowerCase() === candidate.title.toLowerCase() &&
+            (normalizeTitleKey(g.item.title) === normalizeTitleKey(candidate.title) &&
               String(g.item.year) === String(candidate.year || g.item.year))
         );
 
@@ -3393,7 +3433,7 @@ Return ONLY valid JSON:
               state.target.tmdbId &&
               verifiedItem.tmdbId === state.target.tmdbId &&
               verifiedItem.tmdbEndpoint === state.target.tmdbEndpoint) ||
-            (verifiedItem.title.toLowerCase().trim() === state.target.title.toLowerCase().trim() &&
+            (normalizeTitleKey(verifiedItem.title) === normalizeTitleKey(state.target.title) &&
               Math.abs(verifiedItem.year - state.target.year) <= 1);
 
           if (isExactMatch) {
@@ -3838,8 +3878,9 @@ Return ONLY valid JSON:
             return;
           }
           createResultsEl.innerHTML = createCandidateList
-            .map(
-              (item, idx) => `
+            .map((item, idx) => {
+              const safePosterUrl = sanitizeImageUrl(item.posterUrl);
+              return `
               <button
                 type="button"
                 data-create-pick="${idx}"
@@ -3848,8 +3889,8 @@ Return ONLY valid JSON:
               >
                 <div class="flex items-center gap-3 min-w-0">
                   ${
-                    item.posterUrl
-                      ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" class="w-9 h-12 rounded-lg object-cover shrink-0" />`
+                    safePosterUrl
+                      ? `<img src="${escapeHtml(safePosterUrl)}" alt="${escapeHtml(item.title)}" class="w-9 h-12 rounded-lg object-cover shrink-0" />`
                       : `<div class="w-9 h-12 rounded-lg flex items-center justify-center text-xs font-bold shrink-0" style="background: var(--bg-tile);">${escapeHtml(getInitials(item.title))}</div>`
                   }
                   <div class="min-w-0">
@@ -3859,8 +3900,8 @@ Return ONLY valid JSON:
                 </div>
                 <span class="px-3 py-1 rounded-full text-xs font-bold accent-soft-bg">Select</span>
               </button>
-            `
-            )
+            `;
+            })
             .join('');
         }, 150);
       });
@@ -3891,7 +3932,7 @@ Return ONLY valid JSON:
           tmdbId: state.createSelectedCandidate.tmdbId,
           tmdbEndpoint: state.createSelectedCandidate.tmdbEndpoint,
           mediaType: state.createSelectedCandidate.mediaType,
-          note: document.getElementById('create-note-input').value.trim()
+          note: sanitizeDisplayText(document.getElementById('create-note-input').value, 90)
         };
         const encoded = btoa(encodeURIComponent(JSON.stringify(payload)));
         const baseUrl = window.location.href.split('#')[0];
@@ -3904,7 +3945,7 @@ Return ONLY valid JSON:
       document.getElementById('create-play-now-btn').addEventListener('click', () => {
         if (!state.createSelectedCandidate) return;
         const chosen = state.createSelectedCandidate;
-        const note = document.getElementById('create-note-input').value.trim();
+        const note = sanitizeDisplayText(document.getElementById('create-note-input').value, 90);
         closeAllModals();
         initNewRound({ mode: 'challenge', explicitTitle: chosen, note });
       });
@@ -3988,7 +4029,11 @@ Return ONLY valid JSON:
       function renderLeaderboardModal() {
         const container = document.getElementById('leaderboard-content');
         if (!container) return;
-        const winPct = state.stats.played > 0 ? Math.round((state.stats.won / state.stats.played) * 100) : 0;
+        const safePlayed = sanitizeNonNegInt(state.stats.played);
+        const safeWon = sanitizeNonNegInt(state.stats.won);
+        const safeStreak = sanitizeNonNegInt(state.stats.streak);
+        const safeMaxStreak = sanitizeNonNegInt(state.stats.maxStreak);
+        const winPct = safePlayed > 0 ? Math.round((safeWon / safePlayed) * 100) : 0;
         const mockPlayers = [
           { rank: 1, name: 'Aarav_Cinema', guesses: '2/10', streak: 19 },
           { rank: 2, name: 'KinoKurosawa', guesses: '3/10', streak: 14 },
@@ -3997,7 +4042,7 @@ Return ONLY valid JSON:
             rank: 4,
             name: 'You (Current Session)',
             guesses: state.won ? `${state.guesses.length}/10` : 'In Progress',
-            streak: state.stats.streak,
+            streak: safeStreak,
             isUser: true
           },
           { rank: 5, name: 'OtakuFrame', guesses: '4/10', streak: 8 }
@@ -4006,7 +4051,7 @@ Return ONLY valid JSON:
         container.innerHTML = `
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
             <div class="p-3.5 rounded-2xl border" style="border-color: var(--border-color); background: var(--bg-elevated);">
-              <div class="font-display text-xl sm:text-2xl font-extrabold">${state.stats.played}</div>
+              <div class="font-display text-xl sm:text-2xl font-extrabold">${safePlayed}</div>
               <div class="text-[11px] mt-0.5" style="color: var(--text-secondary);">Played</div>
             </div>
             <div class="p-3.5 rounded-2xl border" style="border-color: var(--border-color); background: var(--bg-elevated);">
@@ -4014,11 +4059,11 @@ Return ONLY valid JSON:
               <div class="text-[11px] mt-0.5" style="color: var(--text-secondary);">Win Rate</div>
             </div>
             <div class="p-3.5 rounded-2xl border" style="border-color: var(--border-color); background: var(--bg-elevated);">
-              <div class="font-display text-xl sm:text-2xl font-extrabold">${state.stats.streak}</div>
+              <div class="font-display text-xl sm:text-2xl font-extrabold">${safeStreak}</div>
               <div class="text-[11px] mt-0.5" style="color: var(--text-secondary);">Streak</div>
             </div>
             <div class="p-3.5 rounded-2xl border" style="border-color: var(--border-color); background: var(--bg-elevated);">
-              <div class="font-display text-xl sm:text-2xl font-extrabold">${state.stats.maxStreak}</div>
+              <div class="font-display text-xl sm:text-2xl font-extrabold">${safeMaxStreak}</div>
               <div class="text-[11px] mt-0.5" style="color: var(--text-secondary);">Best Streak</div>
             </div>
           </div>
@@ -4455,7 +4500,9 @@ Return ONLY valid JSON:
             if (encoded.length <= 4096) {
               const raw = decodeURIComponent(atob(encoded));
               const parsed = JSON.parse(raw);
-              if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string' && parsed.title.trim()) {
+              if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string') {
+                const safeTitle = sanitizeDisplayText(parsed.title, 160);
+                if (!safeTitle) throw new Error('Invalid challenge title');
                 const safeTmdbId = Number.isInteger(Number(parsed.tmdbId)) && Number(parsed.tmdbId) > 0
                   ? Number(parsed.tmdbId)
                   : null;
@@ -4466,13 +4513,13 @@ Return ONLY valid JSON:
                 const safeChallengeCandidate = {
                   tmdbId: safeTmdbId,
                   tmdbEndpoint: safeEndpoint,
-                  title: String(parsed.title).trim().slice(0, 160),
+                  title: safeTitle,
                   mediaType: safeMediaType,
                   year: Number.isFinite(Number(parsed.year)) ? Number(parsed.year) : '',
-                  industry: typeof parsed.industry === 'string' ? parsed.industry.slice(0, 40) : 'Global',
+                  industry: typeof parsed.industry === 'string' ? sanitizeDisplayText(parsed.industry, 40) || 'Global' : 'Global',
                   posterUrl: sanitizeImageUrl(parsed.posterUrl)
                 };
-                const safeNote = typeof parsed.note === 'string' ? parsed.note.trim().slice(0, 240) : '';
+                const safeNote = typeof parsed.note === 'string' ? sanitizeDisplayText(parsed.note, 90) : '';
                 initNewRound({
                   mode: 'challenge',
                   explicitTitle: safeChallengeCandidate,

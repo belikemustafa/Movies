@@ -35,9 +35,10 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': status >= 200 && status < 300 ? 'public, max-age=300' : 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Cross-Origin-Resource-Policy': 'same-origin',
-      'Vary': 'Sec-Fetch-Site',
+      'Vary': 'Sec-Fetch-Site, Origin',
       ...extraHeaders,
     },
   });
@@ -50,8 +51,19 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
   }
 
+  if (request.url.length > 2048) {
+    return jsonResponse({ error: 'Request URI too long' }, 414);
+  }
+
+  const incomingUrl = new URL(request.url);
+
   const fetchSite = request.headers.get('Sec-Fetch-Site');
   if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return jsonResponse({ error: 'Forbidden' }, 403);
+  }
+
+  const origin = request.headers.get('Origin');
+  if (origin && origin !== incomingUrl.origin) {
     return jsonResponse({ error: 'Forbidden' }, 403);
   }
 
@@ -73,11 +85,14 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Endpoint not allowed' }, 400);
   }
 
-  const incomingUrl = new URL(request.url);
   const upstreamParams = new URLSearchParams();
   upstreamParams.set('api_key', apiKey);
 
+  let paramCount = 0;
   for (const [key, rawVal] of incomingUrl.searchParams.entries()) {
+    if (++paramCount > 30) {
+      return jsonResponse({ error: 'Too many query parameters' }, 400);
+    }
     if (!ALLOWED_QUERY_KEYS.has(key)) continue;
     const val = String(rawVal || '').slice(0, 160).trim();
     if (!val) continue;
@@ -113,7 +128,8 @@ export async function onRequest(context) {
   try {
     const upstreamRes = await fetch(upstreamUrl, {
       headers: { Accept: 'application/json' },
-      cf: { cacheTtl, cacheEverything: true },
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': cacheTtl, '300-599': 0 } },
+      signal: AbortSignal.timeout(8000),
     });
     const bodyText = await upstreamRes.text();
     return new Response(bodyText, {
@@ -123,7 +139,7 @@ export async function onRequest(context) {
         'Cache-Control': upstreamRes.ok ? `public, max-age=${cacheTtl}` : 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Cross-Origin-Resource-Policy': 'same-origin',
-        'Vary': 'Sec-Fetch-Site',
+        'Vary': 'Sec-Fetch-Site, Origin',
       },
     });
   } catch (_err) {
